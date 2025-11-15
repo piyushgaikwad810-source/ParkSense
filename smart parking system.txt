@@ -1,0 +1,313 @@
+final code of Parksense
+
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ESP32Servo.h>
+
+const char* ssid = "piyush";
+const char* password = "piyush1821";
+const int IR_ENTRY = 32;
+const int IR_EXIT = 27;
+const int IR_SLOT1 = 26;
+const int IR_SLOT2 = 25;
+const int IR_SLOT3 = 33;
+const int SERVO_PIN = 13;
+const int totalSlots = 3;
+
+int availableSlots = 3;
+int flagEntry = 0;
+int flagExit = 0;
+bool slotStatus[3] = {true, true, true}; // true = Free, false = Occupied
+
+String gateStatus = "Closed";
+String systemStatus = "System initialized";
+String lastEvent = "";
+
+WebServer server(80);
+Servo barrierServo;
+
+unsigned long gateTimer = 0;
+const unsigned long gateOpenDuration = 2000;
+bool gateIsOpen = false;
+unsigned long lastEventTime = 0;
+
+void openGate() {
+  barrierServo.write(0);
+  gateTimer = millis();
+  gateIsOpen = true;
+  gateStatus = "Open";
+  systemStatus = "Gate opened";
+  lastEvent = "entry";
+  lastEventTime = millis();
+  Serial.println(systemStatus);
+}
+
+void closeGate() {
+  barrierServo.write(90);
+  gateIsOpen = false;
+  gateStatus = "Closed";
+  systemStatus = "Gate closed";
+  Serial.println(systemStatus);
+}
+
+void handleData() {
+  String slotsJson = "[";
+  for (int i = 0; i < 3; i++) {
+    slotsJson += String(slotStatus[i] ? "\"Free\"" : "\"Occupied\"");
+    if (i < 2) slotsJson += ",";
+  }
+  slotsJson += "]";
+  String json = "{";
+  json += "\"available\":" + String(availableSlots) + ",";
+  json += "\"slots_status\":" + slotsJson + ",";
+  json += "\"gate\":\"" + gateStatus + "\",";
+  json += "\"status\":\"" + systemStatus + "\",";
+  json += "\"event\":\"" + lastEvent + "\"";
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleRoot() {
+  String page = "<html><head><title>UrbanX Innovators Parking System</title>";
+  page += R"rawliteral(
+  <style>
+    :root {
+      --netflix-black: #141414;
+      --netflix-red: #e50914;
+      --netflix-green: #27ae60;
+      --netflix-glass: rgba(20, 20, 20, 0.75);
+    }
+    html, body {
+      margin: 0; padding: 0;
+      width: 100%; height: 100%;
+      background-color: var(--netflix-black);
+      font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      color: white;
+    }
+    header {
+      background: #222222;
+      padding: 1rem 2rem;
+      display: flex;
+      align-items: center;
+      box-shadow: 0 3px 15px rgba(0,0,0,0.7);
+    }
+    header h1 {
+      color: var(--netflix-red);
+      font-weight: 900;
+      font-size: 2.5rem;
+      margin: 0;
+    }
+    main {
+      display: flex;
+      justify-content: center;
+      gap: 3rem;
+      margin: 2rem;
+      flex-wrap: wrap;
+    }
+    .card {
+      background: #141414;
+      border-radius: 12px;
+      box-shadow: 0 0 15px 3px rgba(229,9,20,0.75);
+      border: 2px solid rgba(229,9,20,0.75);
+      padding: 2rem 3rem;
+      min-width: 180px;
+      max-width: 350px;
+      color: white;
+      transition: box-shadow 0.4s, border 0.4s;
+      text-align: center;
+    }
+    .card-free {
+      background: #141414;
+      box-shadow: 0 0 15px 3px rgba(39,174,96,0.9);
+      border: 2px solid rgba(39,174,96,0.9);
+    }
+    .card:hover { transform: scale(1.05);}
+    .card-title { font-size: 1.3rem; margin-bottom: 1rem; font-weight: 600;}
+    .card-value {
+      font-size: 3rem;
+      font-weight: 900;
+      color: var(--netflix-red);
+      transition: color 0.4s;
+    }
+    .card-free .card-value { color: var(--netflix-green);}
+    #car-enter,#car-exit {
+      width: 90px;
+      height: 48px;
+      border-radius: 16px;
+      position: fixed;
+      left: 50%;
+      top: 610px;
+      transform: translateX(-50%);
+      opacity: 0;
+      z-index: 1000;
+      box-shadow: 0 0 20px 2px rgba(0,0,0,0.8);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #car-enter { background-color: #27ae60; }
+    #car-exit { background-color: #c0392b; }
+    @keyframes slideInLeft { 0%{transform:translateX(-300px);opacity:1;} 66%{transform:translateX(-50%);opacity:1;} 100%{opacity:0;transform:translateX(-50%);}}
+    @keyframes slideInRight{0%{transform:translateX(300px);opacity:1;} 66%{transform:translateX(-50%);opacity:1;} 100%{opacity:0;transform:translateX(-50%);}}
+  </style>
+  <script>
+    let lastAnimatedEvent = "";
+    let lastEventDisplayed = "";
+    function animateCar(element, animationName) {
+      element.style.animation = 'none';
+      element.style.opacity = '1';
+      void element.offsetWidth;
+      element.style.animation = animationName + ' 2s forwards';
+      setTimeout(() => {
+        element.style.animation = '';
+        element.style.opacity = '0';
+      }, 2000);
+    }
+    function updateStatus() {
+      fetch('/data').then(res => res.json()).then(data => {
+        document.getElementById('slots').textContent = data.available;
+        let slot1Card = document.getElementById('slot1Card');
+        let slot1Val = document.getElementById('slot1Status');
+        slot1Val.textContent = data.slots_status[0];
+        slot1Card.className = (data.slots_status[0] === "Free") ? "card card-free" : "card";
+        let slot2Card = document.getElementById('slot2Card');
+        let slot2Val = document.getElementById('slot2Status');
+        slot2Val.textContent = data.slots_status[1];
+        slot2Card.className = (data.slots_status[1] === "Free") ? "card card-free" : "card";
+        let slot3Card = document.getElementById('slot3Card');
+        let slot3Val = document.getElementById('slot3Status');
+        slot3Val.textContent = data.slots_status[2];
+        slot3Card.className = (data.slots_status[2] === "Free") ? "card card-free" : "card";
+
+        document.getElementById('gateStatus').textContent = data.gate;
+
+        const carEnter = document.getElementById('car-enter');
+        const carExit = document.getElementById('car-exit');
+
+        if(data.event !== lastAnimatedEvent) {
+          if (data.event === 'entry') {
+            animateCar(carEnter, 'slideInLeft');
+            lastAnimatedEvent = 'entry';
+          } else if (data.event === 'exit' && data.available > 0) {
+            animateCar(carExit, 'slideInRight');
+            lastAnimatedEvent = 'exit';
+          }
+        }
+        if(data.event === "") lastAnimatedEvent = "";
+        if (data.event === 'entry') {
+          document.getElementById('sysStatus').textContent = "Car Entering...";
+          lastEventDisplayed = 'entry';
+        } else if (data.event === 'exit' && data.available > 0) {
+          document.getElementById('sysStatus').textContent = "Car Exiting...";
+          lastEventDisplayed = 'exit';
+        } else {
+          if (!(lastEventDisplayed === "exit" && data.available === 0)) {
+            document.getElementById('sysStatus').textContent = data.status;
+          }
+          lastEventDisplayed = "";
+        }
+      }).catch(console.error);
+    }
+    setInterval(updateStatus, 1000);
+    window.onload = updateStatus;
+  </script>
+  )rawliteral";
+
+  page += "</head><body>";
+  page += "<header><h1>UrbanX </h1></header>";
+  page += "<main>";
+  page += "<div class='card'><div class='card-title'>Available Slots</div><div class='card-value' id='slots'>" + String(availableSlots) + "</div></div>";
+  page += String("<div class='card' id='slot1Card'><div class='card-title'>Slot 1 Status</div><div class='card-value' id='slot1Status'>") + (slotStatus[0] ? "Free" : "Occupied") + "</div></div>";
+  page += String("<div class='card' id='slot2Card'><div class='card-title'>Slot 2 Status</div><div class='card-value' id='slot2Status'>") + (slotStatus[1] ? "Free" : "Occupied") + "</div></div>";
+  page += String("<div class='card' id='slot3Card'><div class='card-title'>Slot 3 Status</div><div class='card-value' id='slot3Status'>") + (slotStatus[2] ? "Free" : "Occupied") + "</div></div>";
+  page += "<div class='card'><div class='card-title'>Gate Status</div><div class='card-value' id='gateStatus'>" + gateStatus + "</div></div>";
+  page += "<div class='card'><div class='card-title'>System Status</div><div class='card-value' id='sysStatus'>" + systemStatus + "</div></div>";
+  page += "</main>";
+  page += "<div id='car-enter'></div><div id='car-exit'></div>";
+  page += "</body></html>";
+  server.send(200, "text/html", page);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(IR_ENTRY, INPUT);
+  pinMode(IR_EXIT, INPUT);
+  pinMode(IR_SLOT1, INPUT);
+  pinMode(IR_SLOT2, INPUT);
+  pinMode(IR_SLOT3, INPUT);
+  barrierServo.attach(SERVO_PIN);
+  barrierServo.write(90);
+  systemStatus = "Initializing System";
+  Serial.println(systemStatus);
+  Serial.println("Starting WiFi connection...");
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected!");
+  Serial.print("IP address: ");
+  Serial.println(WiFi.localIP());
+  server.on("/", handleRoot);
+  server.on("/data", handleData);
+  server.begin();
+  Serial.println("HTTP server started");
+}
+
+void loop() {
+  server.handleClient();
+
+  // 1. Update sensors
+  slotStatus[0] = (digitalRead(IR_SLOT1) == HIGH);
+  slotStatus[1] = (digitalRead(IR_SLOT2) == HIGH);
+  slotStatus[2] = (digitalRead(IR_SLOT3) == HIGH);
+
+  // 2. Always update availableSlots from sensors
+  availableSlots = slotStatus[0] + slotStatus[1] + slotStatus[2];
+
+  // 3. Event logic (only referencing availableSlots, do not change)
+  if (digitalRead(IR_ENTRY) == LOW && flagEntry == 0) {
+    flagEntry = 1;
+    if (availableSlots > 0 && !gateIsOpen) {
+      systemStatus = "Car entering, opening gate";
+      lastEvent = "entry";
+      lastEventTime = millis();
+      Serial.println(systemStatus);
+      openGate();
+      // status message is set after actual availableSlots updated
+      systemStatus = "Slots available: " + String(availableSlots);
+      Serial.println(systemStatus);
+    } else {
+      systemStatus = "Parking full or gate busy";
+      lastEvent = "";
+      Serial.println(systemStatus);
+    }
+  }
+  if (digitalRead(IR_ENTRY) == HIGH && flagEntry == 1) {
+    flagEntry = 0;
+  }
+
+  if (digitalRead(IR_EXIT) == LOW && flagExit == 0) {
+    flagExit = 1;
+    if (availableSlots < totalSlots) {
+      systemStatus = "Car exiting";
+      lastEvent = "exit";
+      lastEventTime = millis();
+      Serial.println(systemStatus);
+      systemStatus = "Slots available: " + String(availableSlots);
+      Serial.println(systemStatus);
+    }
+  }
+  if (digitalRead(IR_EXIT) == HIGH) {
+    flagExit = 0;
+  }
+
+  if (lastEvent != "" && (millis() - lastEventTime > 2500)) {
+    lastEvent = "";
+  }
+
+  if (gateIsOpen && (millis() - gateTimer >=jdjnpikdvjpoioooyush gaiieksn nvdvoalvdo gateOpenDuration)) {
+    closeGate();
+  }
+}
